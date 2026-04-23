@@ -1,0 +1,19 @@
+# Mac system files
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Python
+__pycache__/
+*.pyc
+
+# Environments
+.venv/
+env/
+
+# Temporary files
+*.tmp
+
+# Optional: ignore generated outputs (uncomment if desired)
+# model_outputs/

@@ -1,0 +1,537 @@
+---
+title: "sars_prediction_sensitivity"
+author: "Brandon Ferro"
+date: "2024-10-14"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+### Prediction of SARS-CoV-2 Concentrations in Wastewater
+
+Below you will find the code that was informed by the methods used in Crank et. al., 2023 (https://doi.org/10.1016/j.scitotenv.2021.150376). The first 8 chunks directly below this were directly informed by the study, predicting the total nucleic acids (NA) per shedding route (gc/g or mL), and aggregating them to create a distribution of potential shedding values (gc) per capita.
+
+```{r}
+
+library(base)
+library(triangle)
+library(data.table)
+library(magrittr)
+library(dplyr)
+library(ggplot2)
+library(EnvStats)
+
+```
+
+```{r}
+
+#Seed set for reproducibility
+set.seed(872436)
+
+#Method used to calculate total NA concentrations (gc/mL) for the sputum route
+sars_conc_sputum <- rlnormTrunc(10000, meanlog = 1.63, sdlog = 0.35, min = 0, max = 11.1)
+sars_conc_sputum <- 10**sars_conc_sputum
+sars_conc_sputum <- sample(sars_conc_sputum)
+
+#Calculation of potential mL of sputum excreted to the sewer system
+mL_sputum <- runif(10000, min = 0.1, max = 1)
+mL_sputum <- sample(mL_sputum)
+
+#Calculation of potential total NA loads (gc) per capita
+sars_sputum_load <- sars_conc_sputum*mL_sputum
+sars_sputum_load <- data.frame(sars_sputum_load)
+
+ggplot(sars_sputum_load,  mapping = aes(sars_sputum_load)) + geom_density(alpha=1) + 
+        labs(title = "SARS-CoV-2 Load in Wastewater from Sputum") + 
+            scale_x_log10()
+
+```
+
+```{r}
+
+#Method used to calculate total NA concentrations (gc/mL) for the saliva route
+sars_conc_saliva <- rlnormTrunc(10000, meanlog = 1.59, sdlog = 0.36, min = 0, max = 10.32)
+sars_conc_saliva <- 10**sars_conc_saliva
+sars_conc_saliva <- sample(sars_conc_saliva)
+
+#Calculation of potential mL of saliva excreted to the sewer system (assuming 1 mL saliva per toothbrushing event)
+zero_tb_events <- rep(0, times = 200)
+one_tb_events <- rep(1, times = 2900)
+two_tb_events <- rep(2, times = 5500)
+three_tb_events <- rep(3, times = 1400)
+
+all_tb_prob <- c(zero_tb_events,one_tb_events,two_tb_events,three_tb_events)
+saliva_mL <- sample(all_tb_prob)
+
+#Calculation of potential total NA loads (gc) per capita
+sars_saliva_load <- sars_conc_saliva*saliva_mL
+sars_saliva_load <- data.frame(sars_saliva_load)
+
+ggplot(sars_saliva_load,  mapping = aes(sars_saliva_load)) + geom_density(alpha=1) + 
+        labs(title = "SARS-CoV-2 Load in Wastewater from Saliva") + 
+            scale_x_log10()
+
+```
+
+```{r}
+
+#Method used to calculate total NA concentrations (gc/g) for the fecal route
+sars_conc_fecal <- rtriangle(10000, a = 1.9, b = 10.3, c = 5.4)
+sars_conc_fecal <- 10**sars_conc_fecal
+sars_conc_fecal <- sample(sars_conc_fecal)
+
+g_feces <- rlnormTrunc(10000, meanlog = 4.763, sdlog = 0.471, min = 0, max = 520)
+g_feces <- sample(g_feces)
+
+#Calculation of potential total NA loads (gc) per capita
+sars_fecal_load <- sars_conc_fecal*g_feces
+sars_fecal_load <- data.frame(sars_fecal_load)
+
+ggplot(sars_fecal_load,  mapping = aes(sars_fecal_load)) + geom_density(alpha=1) + 
+        labs(title = "SARS-CoV-2 Load in Wastewater from Feces") + 
+            scale_x_log10()
+
+```
+
+```{r}
+
+#Method used to calculate total NA concentrations (gc/mL) for the urine route
+sars_conc_urine <- rtriangle(10000, a = 0.59, b = 7.55, c = 3.31)
+sars_conc_urine <- 10**sars_conc_urine
+sars_conc_urine <- sample(sars_conc_urine)
+
+#Calculation of potential mL of sputum excreted to the sewer system
+mL_urine <- rgamma(10000, shape = 5.315, scale = 0.25)
+mL_urine <- mL_urine + 0.5
+mL_urine <- sample(mL_urine)
+
+#Calculation of potential total NA loads (gc) per capita
+sars_urine_load <- sars_conc_urine*mL_urine
+sars_urine_load <- data.frame(sars_urine_load)
+
+ggplot(sars_urine_load,  mapping = aes(sars_urine_load)) + geom_density(alpha=1) + 
+        labs(title = "SARS-CoV-2 Load in Wastewater from Urine") + 
+            scale_x_log10()
+
+```
+
+```{r}
+
+#Calculation of SARS-CoV-2 prevalence per route
+perc_pos_sputum <- rnormTrunc(10000, mean = 0.784, sd = 0.134, min = 0, max = Inf)
+perc_pos_sputum <- sample(perc_pos_sputum)
+
+perc_pos_saliva <- rnormTrunc(10000, mean = 0.799, sd = 0.128, min = 0, max = Inf)
+perc_pos_saliva <- sample(perc_pos_saliva)
+
+perc_pos_fecal <- rnormTrunc(10000, mean = 0.448, sd = 0.364, min = 0, max = Inf)
+perc_pos_fecal <- sample(perc_pos_fecal)
+
+perc_pos_urine <- runif(10000, min = 0.0014, max = 0.0287)
+perc_pos_urine <- sample(perc_pos_urine)
+
+```
+
+```{r}
+
+#Calculation of total NA load (gc) per capita for each route
+sars_sputum_load$sars_sputum_load <- sars_sputum_load$sars_sputum_load*perc_pos_sputum
+
+sars_saliva_load$sars_saliva_load <- sars_saliva_load$sars_saliva_load*perc_pos_saliva
+
+sars_fecal_load$sars_fecal_load <- sars_fecal_load$sars_fecal_load*perc_pos_fecal
+
+sars_urine_load$sars_urine_load <- sars_urine_load$sars_urine_load*perc_pos_urine
+
+```
+
+```{r}
+
+#Aggregation of NA loads to calculate potential shedding values from an infected individual
+sars_sputum_load <- c(sars_sputum_load$sars_sputum_load)
+
+sars_saliva_load <- c(sars_saliva_load$sars_saliva_load)
+
+sars_fecal_load <- c(sars_fecal_load$sars_fecal_load)
+
+sars_urine_load <- c(sars_urine_load$sars_urine_load)
+
+sars_total_load <- sars_sputum_load+sars_saliva_load+sars_fecal_load+sars_urine_load
+
+```
+
+```{r}
+
+ggplot(data.frame(sars_total_load),  mapping = aes(sars_total_load)) + geom_density(alpha=1) + 
+        labs(title = "SARS-CoV-2 Load in Wastewater per Capita") + 
+            scale_x_log10()
+
+```
+
+Below you will find the code that reprodeuces the model that was used to predict crAssphage concentrations. Here, we use reported BCoV recovery, flow measurements, and transit time per sewershed to predict concentration of SARS-CoV-2 per sewershed.
+
+```{r}
+
+#Import of BCoV and Flow measurements used in model prediction of crAssphage
+ww_data <- read.csv("raw_data/sars2-concentration.csv")
+#Removal of all rows with empty entries
+ww_data$hum_frac_mic_conc <- ww_data$hum_frac_mic_copies_ml * 1000
+ww_data$hum_frac_mic_conc <- nafill(ww_data$hum_frac_mic_conc, fill=0)
+ww_data$rec_eff_percent <- nafill(ww_data$rec_eff_percent, fill=0)
+ww_data$flow_rate <- sub("^$", 0, ww_data$flow_rate)
+ww_data$sw_id <- sub("^$", 0, ww_data$sw_id)
+ww_data$rec_eff_percent <- sub("^$", 0, ww_data$rec_eff_percent)
+ww_data <- ww_data[ww_data$sw_id != 0,]
+ww_data <- ww_data[ww_data$flow_rate != 0,]
+ww_data <- ww_data[ww_data$flow_rate_flag != "imputed",]
+ww_data <- ww_data[ww_data$rec_eff_percent != 0,]
+head(ww_data)
+
+```
+
+```{r}
+
+#Removal of specific sewersheds for imprecise flow rate measurements
+
+ww_data <- ww_data[ww_data$sw_id != '36001NY0026867AL11',] #Albany(South Plant)
+ww_data <- ww_data[ww_data$sw_id != '36001NY0026875ACWWL',] #Albany(North Plant)
+ww_data <- ww_data[ww_data$sw_id != '36007NY0024414C002',] #Binghamton(South Intercept)
+ww_data <- ww_data[ww_data$sw_id != '36007NY0024414C003',] #Binghamton(North Intercept)
+ww_data <- ww_data[ww_data$sw_id != '36021NY0022039CCWWB',] #Hudson Plant
+ww_data <- ww_data[ww_data$sw_id != '36055NY0026794MCWW5',] #Unknown WWTP
+ww_data <- ww_data[ww_data$sw_id != '36097NY0271942SCWWA',] #Unknown WWTP No.2
+ww_data <- ww_data[ww_data$sw_id != 'NA',] #Unknown WWTP No.3
+
+#Inconsistent Flow Value Removal
+ww_data <- ww_data[ww_data$quadrant_sample_id != 'WW-15729',] #Cortland Inconsistent Flow Value
+ww_data <- ww_data[ww_data$quadrant_sample_id != 'WW-9962',] #FEV Inconsistent Flow Value
+ww_data <- ww_data[ww_data$quadrant_sample_id != 'WW-17867',] #FEV Inconsistent Flow Value
+ww_data <- ww_data[ww_data$quadrant_sample_id != 'WW-17232',] #FEV Inconsistent Flow Value
+
+head(ww_data)
+
+```
+
+```{r}
+
+#iltering by lab and assessing/filtering by number of samples
+ww_data <- ww_data[ww_data$pcr_lab == "quadrant",]
+
+sample_counts <- ww_data %>% 
+  group_by(sw_id) %>% 
+  summarise(sample_count = length(sw_id))
+
+ww_data <- merge(ww_data, sample_counts, by="sw_id", all.x = T)
+
+ww_data <- ww_data[ww_data$sample_count >= 50,]
+
+head(ww_data)
+print(sample_counts)
+
+```
+
+```{r}
+
+#Creating a list of sewersheds to reference in the future loops
+sw_list <- ww_data %>% 
+  group_by(sw_id) %>% 
+  summarise(sample_count = length(sw_id))
+sw_list <- na.omit(sw_list$sw_id)
+head(sw_list)
+
+```
+
+```{r}
+
+#Import of SW characteristic data (population size and transit time)
+sw_stats <- read.csv("raw_data/new_nys_sw_mtdata.csv")
+names(sw_stats)[names(sw_stats) == 'SW_ID'] <- 'sw_id'
+head(sw_stats)
+
+```
+
+```{r}
+
+#Decay rate of SARS-CoV-2 in wastewater informed by Ahmed et. al., 2020)
+#10.1016/j.envres.2020.110092
+ahmed_decay <- rnorm(10000, mean = 0.114, sd = 0.012)
+
+```
+
+```{r}
+
+#Calculation of the LOD in terms of wastewater
+#Start w/ a 1 L wastewater sample
+#Process 45 mL
+#Eluted in 30 uL
+#2.5 uL RNA template
+lod <- 3*(30/2.5)*(1000/45)
+print(lod)
+
+```
+
+```{r}
+
+```
+
+```{r}
+
+set.seed(872436)
+
+SW_ID <- c() #Empty vector to fill with sw ids
+inf_to_det <- c() #Empty vector to fill with the number of people required to reach 95% confidence in FFD for detection
+inf_low_ci <- c() #Empty vector to fill with the lower end of 95% CI to reach 95% confidence in FFD for detection
+inf_high_ci <- c() #Empty vector to fill with the higher end of 95% CI to reach 95% confidence in FFD for detection
+
+for (sw in sw_list) { #Using list of included sw to parse imported files
+    
+    daily_measure <- ww_data[ww_data$sw_id == sw,]
+    rep_size <- daily_measure$sample_count[1]
+    
+    t <- seq(0.25, 24, length.out=96) #Time periods during 24-hour composite
+
+    prop_rem_dist <- c() #Empty vector to fill
+    
+    transit <- as.integer(sw_stats[sw_stats$sw_id == sw,]['transit_time_wwtp_h'])
+    
+    for (i in 1:length(ahmed_decay)) { #See Agg. Comp. Decay Eqn.
+      prop_rem <- sum(0.010417*(2.71828183**(ahmed_decay[i]*((t+transit)/(-24)))))
+      prop_rem_dist <- append(prop_rem_dist,prop_rem)
+    }
+    prop_rem_dist <- sample(prop_rem_dist, 10000, replace=TRUE)
+  
+    #Monte Carlo to reproduce measure flow
+    flow <- ww_data[ww_data$sw_id == sw,]['flow_rate']
+    flow <- flow %>% slice_head(n = rep_size)
+    flow <- as.numeric(flow$flow_rate)
+    flow <- flow*(1000000*3.78541) #Changing units from MGD to L
+    bs_flow <- sample(flow, 10000, replace = TRUE)
+    
+    #Monte Carlo to reproduce measured BCoV rec.
+    bcov <- ww_data[ww_data$sw_id == sw,]['rec_eff_percent']
+    bcov <- bcov %>% slice_head(n = rep_size)
+    bcov <- as.numeric(bcov$rec_eff_percent)
+    bs_bcov <- sample(bcov, 10000, replace = TRUE)
+    
+    sars_load_dec <- sars_total_load*prop_rem_dist #Removal of NA from decay
+    sars_load_dec_rec <- sars_load_dec*bs_bcov #Removal of NA from processing sample
+    sars_conc_samp <- sars_load_dec_rec/bs_flow #Transform load to concentration
+    
+    sars_conc_mean <- mean(sars_conc_samp) #For use as average shedding concentration per capita
+    sars_conc_sd <- sd(sars_conc_samp) #For use in evaluating 95% CIs
+    
+    margin <- qt(0.95,df=10000-1)*sars_conc_sd/sqrt(10000) #Range of mean to 95% high and low ends
+    
+    low_ci <- sars_conc_mean + margin #Low end of 95% CI
+    high_ci <- sars_conc_mean - margin #High end of 95% CI
+    
+    #Calculation of no. of infected individuals to reach LOD
+    #Celing function used as there cannot be a fraction of a person
+    inf_lod_sw <- ceiling(lod/sars_conc_mean)
+    inf_lod_low_ci <- ceiling(lod/low_ci)
+    inf_lod_high_ci <- ceiling(lod/high_ci)
+    
+    #Appending vectors by SW
+    SW_ID <- append(SW_ID, sw)
+    inf_to_det <- append(inf_to_det, inf_lod_sw)
+    inf_low_ci <- append(inf_low_ci, inf_lod_low_ci)
+    inf_high_ci <- append(inf_high_ci, inf_lod_high_ci)
+}
+
+```
+
+```{r}
+
+#Creating dataframe to hold all calculations relative to their SW
+sw_det_ability <- data.frame(sw_id = SW_ID, 
+                             inf_to_lod = inf_to_det, 
+                             inf_low_95_ci = inf_low_ci,
+                            inf_high_95_ci = inf_high_ci)
+head(sw_det_ability)
+
+```
+
+```{r}
+
+for_merge <- sw_stats[c('sw_id','sample_location_specify','population_served','transit_time_wwtp_h')]
+sw_det_ability <- merge(sw_det_ability, for_merge, by="sw_id")
+
+#Calculation of Incidence required to detect SARS-CoV-2 in wastewater (ILOD)
+sw_det_ability$inf_pop_ratio_lod <- sw_det_ability$inf_to_lod/sw_det_ability$population_served
+sw_det_ability$ilod <- sw_det_ability$inf_pop_ratio_lod*1000
+
+head(sw_det_ability)
+
+```
+
+```{r}
+
+write.csv(sw_det_ability, "model_outputs/SARS-CoV-2/infections_table.csv")
+
+```
+
+```{r}
+
+#Calculation of mean flow per SW for future use in regression
+flow_rate <- ww_data %>% 
+  group_by(sw_id) %>% 
+  summarise(mean_flow = mean(as.numeric(flow_rate)))
+
+sw_det_ability <- merge(sw_det_ability, flow_rate)
+
+print(flow_rate)
+
+```
+
+```{r}
+
+cor(sw_det_ability$ilod, sw_det_ability$population_served,
+   method = "spearman")
+
+```
+
+```{r}
+
+cor(sw_det_ability$ilod, sw_det_ability$mean_flow,
+   method = "spearman")
+
+```
+
+```{r}
+
+#Calculation of mean flow per capita for future use in regression
+sw_det_ability$flow_per_capita <- (sw_det_ability$mean_flow*1000000)/sw_det_ability$population_served
+
+cor(sw_det_ability$ilod, sw_det_ability$flow_per_capita,method = "pearson")
+
+```
+
+```{r}
+
+lm_inf_lod <- lm(inf_to_lod ~ mean_flow, data = sw_det_ability)
+
+summary(lm_inf_lod)
+
+```
+
+```{r}
+
+#Simple regression of the infections to reach the lod w/ flow rate
+ggplot(sw_det_ability, aes(x = mean_flow, y = inf_to_lod)) + 
+ labs(x = "Flow Rate (MGD)", y = "Infections", 
+      title = "Infections to Reach 95% Detection of SARS-CoV-2") +
+  geom_point() +
+scale_x_log10() +
+scale_y_log10() +
+  stat_smooth(method = "lm")
+
+```
+
+```{r}
+
+#Regression diagnostics check
+par(mfrow = c(2, 2))
+plot(lm_inf_lod)
+
+```
+
+```{r}
+
+#Performing Cook's Distance to determine outliers
+cooksD <- cooks.distance(lm_inf_lod)
+influential <- cooksD[(cooksD > (3 * mean(cooksD, na.rm = TRUE)))]
+influential
+
+```
+
+```{r}
+
+#Determining which SWs were identified by Cook's D
+outlier_analysis <- sw_det_ability[c('sw_id','sample_location_specify','mean_flow','inf_to_lod','ilod')]
+outlier_analysis$cooksD_inf <- c(cooksD)
+print(outlier_analysis[outlier_analysis$cooksD_inf == influential[1],])
+print(outlier_analysis[outlier_analysis$cooksD_inf == influential[2],])
+print(outlier_analysis[outlier_analysis$cooksD_inf == influential[3],])
+
+```
+
+```{r}
+
+#Plotting regression with the addition of identified outliers
+ggplot(sw_det_ability, aes(x = mean_flow, y = inf_to_lod)) + 
+ labs(x = "Flow Rate (MGD)", y = "Infections", 
+      title = "Infections to Reach 95% Detection of SARS-CoV-2") +
+  geom_point() + 
+geom_point(aes(x=14.10703,y=158),colour="red") +
+geom_point(aes(x=23.45185,y=178),colour="red") +
+geom_point(aes(x=76.30626,y=448),colour="red") +
+scale_x_log10() +
+scale_y_log10() +
+  stat_smooth(method = "lm") +
+    theme_bw()
+
+```
+
+```{r}
+
+#Regression of the ILOD vs. Flow per Capita
+lm_ilod <- lm(ilod ~ flow_per_capita, data = sw_det_ability)
+
+summary(lm_ilod)
+
+```
+
+```{r}
+
+#Plotting regression of ILOD with flow per capita
+ggplot(sw_det_ability,aes(y=ilod,x=flow_per_capita)) + 
+labs(x = "Flow Rate per Capita (MGD/Person)", y = "ILOD", 
+      title = "Incidence to Reach 95% Detection of SARS-CoV-2") +
+geom_point() +
+scale_x_log10() + 
+scale_y_log10() +
+stat_smooth(method="lm") 
+
+```
+
+```{r}
+
+par(mfrow = c(2, 2))
+plot(lm_ilod)
+
+```
+
+```{r}
+
+#Identifying outliers using Cooks D
+cooksD <- cooks.distance(lm_ilod)
+influential <- cooksD[(cooksD > (3 * mean(cooksD, na.rm = TRUE)))]
+influential
+
+```
+
+```{r}
+
+#Identifying outlier SWs in dataset
+outlier_analysis$flow_per_capita <- sw_det_ability$flow_per_capita
+
+outlier_analysis$cooksD_inc <- c(cooksD)
+print(outlier_analysis[outlier_analysis$cooksD_inc == influential[1],])
+
+```
+
+```{r}
+
+#Re-plotting regression model identifying only significantly high ILOD
+#In terms of sensitivity, we are interested in SWs harder to detect (high ILOD)
+ggplot(sw_det_ability,aes(y=ilod,x=flow_per_capita)) + 
+labs(x = "Flow Rate per Capita (gallons/day/person)", y = "ILOD", 
+      title = "Incidence to Reach 95% Detection of SARS-CoV-2") +
+geom_point() +
+geom_point(aes(x=734.8469,y=8.849558),colour="red") +
+stat_smooth(method="lm") +
+theme_bw()
+
+```

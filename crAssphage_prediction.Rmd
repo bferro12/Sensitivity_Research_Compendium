@@ -1,0 +1,436 @@
+---
+title: "crAssphage_prediction"
+author: "Brandon Ferro"
+date: "2023-11-10"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# CrAssphage Prediction
+
+This notebook uses R to examine the ability of known fecal shedding, decay, and recovery measurements to predict a distribution of crAssphage measurements not significantly different from measurements in the New York State Wastewater Surveillance Network.
+
+*Note*: This code requires > 16GB RAM, possibly > 32GB RAM. It was initially run on a 16 GB RAM MacBook Pro and failed when producing 10,000 estimates per person for the people shedding crAssphage (It may be able to be run on 16 GB if only producing 1,000 crAssphage concentrations per person). It was NOT tested on a 32 GB RAM computer, but did successfully run on 64 GB RAM. If memory serves correctly, no pun intended, R Studio was using ~45 GB RAM when running the model. It can be tested on a 32 GB RAM computer, but it may fail.
+
+R dependencies include:
+* base
+* triangle
+* data.table
+* dplyr
+* magrittr
+* ggplot2
+
+```{r}
+library(base)
+library(triangle)
+library(data.table)
+library(dplyr)
+library(magrittr)
+library(ggplot2)
+library(EnvStats)
+require(flexsurv)
+require(moments)
+```
+
+## Data Import and Summaries
+
+This section of the code is concerned with reading in and summarizing data sets downloaded from prior fecal shedding studies. Refer to the citations below for sources of information.
+
+`shed_vals`: Arts, P.J., Kelly, J.D., Midgley, C.M., Anglin, K., Lu, S., Abedi, G.R., Andino, R., Bakker, K.M., Banman, B., Boehm, A.B., Briggs-Hagen, M., Brouwer, A.F., Davidson, M.C., Eisenberg, M.C., Garcia-Knight, M., Knight, S., Peluso, M.J., Pineda-Ramirez, J., Sanchez, R.D., Saydah, S., Tassetto, M., Martin, J.N., Wigginton, K.R., 2023. Longitudinal and Quantitative Fecal Shedding Dynamics of SARS-CoV-2, Pepper Mild Mottle Virus and CrAssphage (preprint). Infectious Diseases (except HIV/AIDS). https://doi.org/10.1101/2023.02.02.23285391
+
+*Note: CrAssphage fecal shedding measurements in Arts et. al., 2023 were downloaded from the published supplementary materials. Thank you to Dr. Arts and team for the well-organized and easily accessible materials.*
+
+
+```{r}
+shed_vals <- read.csv("raw_data/media-2_data_only.csv")
+
+#A total of 200 samples negative for crAssphage out of 371 were included in the dataset
+shed_vals <- shed_vals[shed_vals$crAss_det == TRUE,] #Filtering out crAssphage negative results
+shed_vals <- shed_vals$crAss_conc*1000 #Changing units from gc/mg to gc/g to match other studies
+shed_vals <- na.omit(shed_vals) #Some NAs were passed through the crAssphage detection filter
+shed_vals <- data.frame(shed_vals)
+colnames(shed_vals) <- c('crAss_shed') #Naming column for future aggregation
+summary(shed_vals)
+```
+
+```{r}
+#Total number of crAssphage postive samples between both studies
+length(shed_vals$crAss_shed)
+```
+
+```{r}
+hist(log10(shed_vals$crAss_shed),
+     xlab = "CrAssphage Log10(gc/g)",
+     main = "CrAssphage Concentration Measured in Arts et al., 2023")
+```
+
+##Fecal Mass Distribution
+
+In Crank et. al., 2022 and Chen and Bibby, 2023, 2022, an estimated distribution of fecal masses per capita per day was created using data from Rose et. al., 2015. Below is the code used to create a similar distribution, informed by the reported summary statistic a histogram representing the distribtuion of fecal masses in g/cap/day. Thank you to Dr. Eliezer Gurarie for your assistance in the creation of this function to create a distribution of values using the mean, variance, and skewness summary statistics.
+
+```{r}
+
+E.dgengamma <- function(x, ...){
+  x * dgengamma(x, ...)
+}
+
+Var.dgengamma <- function(x, EX, ...){
+  (x-EX)^2 * dgengamma(x, ...)
+}
+
+
+Skew.dgengamma <- function(x, EX, VarX, ...){
+  ((x - EX)/sqrt(VarX))^3 * dgengamma(x, ...)
+}
+
+getSquaredParameterError <- function(pars, mvs, ...){
+  
+    mean.test <- integrate(E.dgengamma, 
+                           mu = pars["mu"], 
+                           sigma = pars["sigma"], 
+                           Q = pars["Q"], 
+                           0, Inf, ...)$value
+    var.test <- integrate(Var.dgengamma, 
+                          EX = mean.test, 
+                           mu = pars["mu"], 
+                           sigma = pars["sigma"], 
+                           Q =  pars["Q"], 
+                           0, Inf, ...)$value
+    skew.test <- integrate(Skew.dgengamma, 
+                           EX = mean.test, 
+                           VarX = var.test, 
+                           mu = pars["mu"], 
+                           sigma = pars["sigma"], 
+                           Q = pars["Q"], 
+                           0, Inf, ...)$value
+    
+    ((mean.test - mvs["mean"])/mvs["mean"])^2 + 
+      ((var.test - mvs["variance"])/mvs["variance"])^2 + 
+        ((skew.test - mvs["skewness"])/mvs["skewness"])^2
+}
+
+mvs <- c(mean = 30, variance = 136, skewness = 2.4)
+p0 <- c(mu = 3, sigma = 0.5, Q = 0.1)
+
+getSquaredParameterError(p0, mvs)
+
+pars.fit <- optim(p0, getSquaredParameterError,
+        mvs = c(mean = 30, variance = 136, skewness = 2.4))
+
+par.hat <- pars.fit$par
+
+fec_mass <- rgengamma(1e4,  mu = par.hat["mu"], 
+               sigma = par.hat["sigma"], 
+               Q = par.hat["Q"])
+fec_mass <- fec_mass[fec_mass <= 102]
+
+
+hist(fec_mass,
+     xlab = "Fecal Mass (g/cap/day-dw)",
+     main = "Fecal Mass Compiled in Rose et. al. 2015",
+     breaks = 100)
+```
+
+## Fecal Shedding Recovery Estimation
+
+In the fecal shedding study (Arts et. al., 2023), a nucleic acid recovery estimate from fecal material is not reported. To create an approximate recovery estimate, past experience would suggest a range of recovery values between ~20% and ~80% with a mean of ~50% in a normal distribution. Using past experience to inform an adjustment for the fecal shedding measurements was implemented below.
+
+## Creating Groups of Potential Shedding Values for Individuals
+
+Within Arts et. al., 2023, visual inspection of the boxplot values for each individual revealed interesting crAssphage shedding patterns. Individuals were shown to have varying levels of crAssphage abundance in feces. Furthermore, those with higher abundance also were shown to have higher variability. To accurately represent differences in mean crAssphage abundance and an increase in variability with an increase in mean abundance, crAssphage shedding values were separated into 3 groups. Before partitioning values to groups, values were first tranformed into log scale to estimate the increase in variability of crAssphage abundance with an increase in mean abundance. Following the log transformation, values were separated into 3 distinct low, moderate, and high shedding value groups, based on the range of values given. These groups were then used, along with the percentage of persons represented by the groups, to develop reasonable estimates of shedding values using a Monte Carlo simulation for each individual shedding crAssphage within a population.
+
+```{r}
+fec_rec <- rnorm(270, mean = 50, sd = 10) #Estiamting a distribution of recovery values for fecal extraction
+set.seed(872436)
+fec_rec_rand <- sample(fec_rec) #Randomizing order of dataset
+fec_rec <- 100/fec_rec #Formatting fecal recovery into an adjustment factor
+
+#Estimating adjusted shedding values
+adj_shed_vals <- shed_vals*fec_rec_rand
+
+#Creating borders to separate groups of shedding values
+adj_shed_vals <- log10(adj_shed_vals)
+x1 <- min(adj_shed_vals)
+x2 <- max(adj_shed_vals)
+xrange <- x2-x1
+first_border <- x1 + (xrange/3)
+sec_border <- first_border + (xrange/3)
+print(first_border)
+print(sec_border)
+```
+
+```{r}
+#Separation of low, moderate, and high shedding values
+low_shed_vals_adj <- adj_shed_vals[adj_shed_vals$crAss_shed < first_border,]
+mod_shed_vals_adj <- adj_shed_vals[(adj_shed_vals$crAss_shed > first_border) & 
+                            (adj_shed_vals$crAss_shed < sec_border),]
+high_shed_vals_adj <- adj_shed_vals[adj_shed_vals$crAss_shed > sec_border,]
+```
+
+```{r}
+#Determination of the percentage of individuals within both studies that were included at each level of shedding
+perc_low_shed_adj <- length(low_shed_vals_adj)/length(adj_shed_vals$crAss_shed)
+perc_mod_shed_adj <- length(mod_shed_vals_adj)/length(adj_shed_vals$crAss_shed)
+perc_high_shed_adj <- length(high_shed_vals_adj)/length(adj_shed_vals$crAss_shed)
+print(perc_low_shed_adj)
+print(perc_mod_shed_adj)
+print(perc_high_shed_adj)
+```
+
+## Decay Estimation
+
+For the estimation of crAssphage DNA decay within the transit and composite sample hold times, an estimation was created from the results of a prior environmental crAssphage DNA decay study (see full citation below).
+
+`all_decay`: Greaves, J., Stone, D., Wu, Z., Bibby, K., 2020. Persistence of emerging viral fecal indicators in large-scale freshwater mesocosms. Water Research X 9, 100067. https://doi.org/10.1016/j.wrog.2020.100067
+
+Within Greaves et. al., 2019, crAssphage DNA decay in a closed freshwater mesocosm was estiamted. Reported values in this study include the mean and standard deviation of estimated decay rates. To create a similar distribution for use in this study, a normal distribution was estimated using the values reported in Greaves et. al., 2020. Given the goal to create 10,000 estimates of crAssphage concentrations, we created 10,000 decay rate estimates and used them for the calculation of the proportion of crAssphage concentration remaining in a sewer system.
+
+```{r}
+all_decay <- rnorm(10000, mean = 0.78, sd = 0.09)
+```
+
+## Import and Filtration of NYSWSN Data
+
+`sars2-concentration.csv` is a file containing the historical records of wastewater sample analysis from the NYSWSN. This dataset includes measured pathogen concentrations (SARS-CoV-2, crAssphage, PMMoV, and BCoV) as well as sewershed characteristics associated with the sample or location. For this analysis, data was filtered to include only samples with relevant and quantifiable crAssphage, flow rate, and BCoV were used. This process selects for samples with all the above qualifications as well as samples associated with locations the NYSWSN has taken a minimum of 20 samples from, and a focus on samples tested at Quadrant Biosciences, due to their unique use of crAssphage as the endogenous control. See cells below for more specific comments.
+
+```{r}
+ww_data <- read.csv("sars2-concentration.csv")
+#Removal of all rows with empty entries
+ww_data$hum_frac_mic_conc <- ww_data$hum_frac_mic_copies_ml * 1000
+ww_data$hum_frac_mic_conc <- nafill(ww_data$hum_frac_mic_conc, fill=0)
+ww_data$rec_eff_percent <- nafill(ww_data$rec_eff_percent, fill=0)
+ww_data$flow_rate <- sub("^$", 0, ww_data$flow_rate)
+ww_data$sw_id <- sub("^$", 0, ww_data$sw_id)
+ww_data$rec_eff_percent <- sub("^$", 0, ww_data$rec_eff_percent)
+ww_data <- ww_data[ww_data$sw_id != 0,]
+ww_data <- ww_data[ww_data$flow_rate != 0,]
+ww_data <- ww_data[ww_data$flow_rate_flag != "imputed",]
+ww_data <- ww_data[ww_data$rec_eff_percent != 0,]
+head(ww_data)
+```
+
+```{r}
+#Removal of specific sewersheds for imprecise flow rate measurements
+
+ww_data <- ww_data[ww_data$sw_id != '36001NY0026867AL11',] #Albany(South Plant)
+ww_data <- ww_data[ww_data$sw_id != '36001NY0026875ACWWL',] #Albany(North Plant)
+ww_data <- ww_data[ww_data$sw_id != '36007NY0024414C002',] #Binghamton(South Intercept)
+ww_data <- ww_data[ww_data$sw_id != '36007NY0024414C003',] #Binghamton(North Intercept)
+ww_data <- ww_data[ww_data$sw_id != '36021NY0022039CCWWB',] #Hudson Plant
+ww_data <- ww_data[ww_data$sw_id != '36055NY0026794MCWW5',] #Unkown WWTP
+ww_data <- ww_data[ww_data$sw_id != '36097NY0271942SCWWA',] #Unkown WWTP No.2
+
+##Inconsistent Flow Value Removal
+ww_data <- ww_data[ww_data$quadrant_sample_id != 'WW-15729',] #Cortland Inconsistent Flow Value
+ww_data <- ww_data[ww_data$quadrant_sample_id != 'WW-9962',] #FEV Inconsistent Flow Value
+ww_data <- ww_data[ww_data$quadrant_sample_id != 'WW-17867',] #FEV Inconsistent Flow Value
+ww_data <- ww_data[ww_data$quadrant_sample_id != 'WW-17232',] #FEV Inconsistent Flow Value
+```
+
+```{r}
+#iltering by lab and assessing/filtering by number of samples
+ww_data <- ww_data[ww_data$pcr_lab == "quadrant",]
+
+sample_counts <- ww_data %>% 
+  group_by(sw_id) %>% 
+  summarise(sample_count = length(sw_id))
+
+ww_data <- merge(ww_data, sample_counts, by="sw_id", all.x = T)
+
+ww_data <- ww_data[ww_data$sample_count >= 50,]
+
+head(ww_data)
+print(sample_counts)
+```
+
+```{r}
+str(ww_data)
+```
+
+```{r}
+#Creating a reference file to view the method of sampling
+sample_type_check <- ww_data %>% 
+  group_by(sw_id, sample_type) %>% 
+  summarise(sample_count = length(sw_id))
+write.csv(sample_type_check, "model_outputs/crAssphage/sample_type_check.csv")
+```
+
+```{r}
+#Creating a list of sewersheds to reference in the future loops
+sw_list <- ww_data %>% 
+  group_by(sw_id) %>% 
+  summarise(sample_count = length(sw_id))
+sw_list <- sw_list$sw_id
+head(sw_list)
+```
+
+```{r}
+#Reading in sewershed metadata file for population and transit time reference
+sw_stats <- read.csv("raw_data/new_nys_sw_mtdata.csv")
+sw_stats <- sw_stats %>% 
+       rename("sw_id" = "SW_ID")
+sw_stats <- sw_stats[sw_stats$sw_id %in% sw_list,]
+str(sw_stats)
+```
+
+## Monte Carlo Simulation Loop
+
+The cell below performs the focus of the this analysis. It incorporates the above filtered and developed data to create a predicted distribution of crAssphage for each sewershed. A descriptive overview of the code is listed below.
+
+Overview:
+1. An estimation of the population shedding crAssphage at any given time (`pop_shedding`). This is calculated using the population of persons in the sewershed and the percentage of crAssphage positive samples between both fecal shedding studies.
+
+2. Input the crAssphage distribution measured by the NYSWSN (`crass_measured`) and the number of samples taken at the location (`rep_size`) for future use within the loop for a statistical analysis.
+
+3. An estimation of the population shedding low, moderate, and high levels of crAssphage (`low_pop_shedding`, `mod_pop_shedding`, and `high_pop_shedding`). This is calculated using the `pop_shedding` and the percentages of low, moderate, and high crAssphage shedding individuals (`perc_low_shed`, `perc_mod_shed`, `perc_high_shed`).
+
+4. Determination of the number of replicates for each individual for 10,000 days within the population for each level of crAssphage shedding (`low`/`mod`/`high_pop_all_days`).
+
+5. Monte Carlo simulation to select data for each level of shedding and days (`low`/`mod`/`high_bs_samples`) using the number of replicates (`low`/`mod`/`high_pop_all_days`) and the shedding values for each level (`low`/`mod`/`high_shed_vals_adj`).
+
+6. Reshape data into matrix where each row is the shedding values for all individuals per day and each column is the shedding values for all days per individual.
+
+7. Bind all columns from each level of shedding to create a dataset of shedding values for all simulated days (`all_bs_samples`).
+
+8. Estimate the proportion of crAssphage concentration remaining following decay. This is performed for a 15-minute interval composite sampler. Each time interval includes calculated transit time (`transit`), the length of time a portion of the sample (~1.04% is taken every 15 minutes), and the estimated decay distribution per day as calculated above. To estimate the proportion of the total crAssphage abundance remaining (`prop_rem_dist`) The following formula is used: $\sum 0.010417*(e^\frac{k_i*(t_s+t_t)}{-24}))$, where $k_i$ is the decay coefficient estimated for that day, $t_s$ is the time spent in the sampler, and $t_t$ is the time spent in transit from entrance location to the sampler. This is then used to adjust the total crAssphage shed into the sewer sytem to account for loss due to decay.
+
+9. Monte Carlo simulation to produce flow measurements for each day using the measured flow for the location (`bs_flow`).
+
+10. Monte Carlo simulation to produce BCoV measurements for each day using the measured BCoV recovery values for the location (`bs_bcov`).
+
+11. Concentration and proccessing loss adjustment calculations are then performed to produce the predicted distribution of crAssphage concentration per day for 10,000 days (`daily_conc`).
+
+12. For statistical comparison, `daily_conc` is resampled to produce a dataset with the same number of samples as the number measured by Quadrant Biosciences for that location (`comp_daily_conc`).
+
+13. An ANOVA is then performed to determine if there is significant difference between the predicted distribution of crAssphage concentrations and the distribution of crAssphage concentrations measured at the location using the function `aov`.
+
+14. Distributions and results of the ANOVA are then plotted using `ggplot2`.
+
+```{r}
+
+meta_analysis <- data.frame(sw_id = c(),
+                            crass = c(),
+                            Source = c(),
+                            ttest_p = c())
+
+for (sw in sw_list) { #Using list of included sw to parse imported files
+    print(sw)
+    #Pulling population numbers from metadata
+    pop <- sw_stats[sw_stats$sw_id == sw,][1,'population_served']
+    #Estimating the population shedding
+    pop_shedding <- pop*(171/371)
+    pop_shedding <- round(pop_shedding, -1)
+  
+    #Using the size of the records to determine the number of replicates
+    crass_measured <- ww_data[ww_data$sw_id == sw,]
+    rep_size <- crass_measured$sample_count[1]
+    crass_measured <- crass_measured %>% slice_head(n = rep_size)
+  
+    #Calculating individual groupings of shedding types in the pop.
+    low_pop_shedding <- round(pop_shedding*(round(perc_low_shed_adj,3)-0.001),0)
+    mod_pop_shedding <- round(pop_shedding*round(perc_mod_shed_adj,3),0)
+    high_pop_shedding <- round(pop_shedding*round(perc_high_shed_adj,3),0)
+  
+    #Multiplication for size of replication
+    low_pop_all_days = low_pop_shedding*10000
+    mod_pop_all_days = mod_pop_shedding*10000
+    high_pop_all_days = high_pop_shedding*10000
+  
+    #Monte Carlo simulation to reproduce 10000 days per person of possible shedding vals.
+    low_bs_samples <- sample(low_shed_vals_adj, low_pop_all_days, replace = TRUE)
+    mod_bs_samples <- sample(mod_shed_vals_adj, mod_pop_all_days, replace = TRUE)
+    high_bs_samples <- sample(high_shed_vals_adj, high_pop_all_days, replace = TRUE)
+  
+    #Reshaping the simulation results for agg.
+    low_bs_samples <- matrix(low_bs_samples, 10000,  low_pop_shedding)
+    mod_bs_samples <- matrix(mod_bs_samples, 10000, mod_pop_shedding)
+    high_bs_samples <- matrix(high_bs_samples, 10000, high_pop_shedding)
+  
+    #Combining all shedding groups into one dataset
+    all_bs_samples <- cbind(low_bs_samples, mod_bs_samples)
+    all_bs_samples <- cbind(all_bs_samples, high_bs_samples)
+    #Shifting from log10(gc/g) to gc
+    all_bs_samples <- (10**all_bs_samples)*fec_mass
+    
+    t <- seq(0.25, 24, length.out=96) #Time periods during 24-hour composite
+
+    prop_rem_dist <- c() #Empty vector to fill
+    
+    transit <- as.integer(sw_stats[sw_stats$sw_id == sw,]['transit_time_wwtp_h'])
+
+    for (i in 1:length(all_decay)) { #See Agg. Comp. Decay Eqn.
+      prop_rem <- sum(0.010417*(2.71828183**(all_decay[i]*((t+transit)/(-24)))))
+      prop_rem_dist <- append(prop_rem_dist,prop_rem)
+    }
+
+    set.seed(872436) #Set a random sample seed for reproducibility
+    prop_rem_dist <- sample(prop_rem_dist)
+    print(mean(prop_rem_dist))
+    
+    #Aggregating all persons per day
+    all_bs_samples <- rowSums(all_bs_samples)
+    #Removing estimated decay
+    all_bs_samples <- all_bs_samples*prop_rem_dist
+  
+    #Monte Carlo to reproduce measure flow
+    flow <- ww_data[ww_data$sw_id == sw,]['flow_rate']
+    flow <- flow %>% slice_head(n = rep_size)
+    flow <- as.numeric(flow$flow_rate)
+    flow <- flow*(1000000*3.78541) #Changing units from MGD to L
+    bs_flow <- sample(flow, 10000, replace = TRUE)
+    
+    #Monte Carlo to reproduce measured BCoV rec.
+    bcov <- ww_data[ww_data$sw_id == sw,]['rec_eff_percent']
+    bcov <- bcov %>% slice_head(n = rep_size)
+    bcov <- as.numeric(bcov$rec_eff_percent)
+    bs_bcov <- sample(bcov, 10000, replace = TRUE)
+  
+    daily_conc <- all_bs_samples/bs_flow #Daily concentration prediction
+    daily_conc <- daily_conc*bs_bcov
+    
+    m_crass_log <- log10(crass_measured$hum_frac_mic_conc)
+    m_crass_log <- m_crass_log[m_crass_log != -Inf]
+    row.names(m_crass_log) <- NULL
+    
+    p_crass_log <- log10(daily_conc)
+    row.names(p_crass_log) <- NULL
+  
+    #T-test
+    tt_p <- t.test(x = p_crass_log, y = m_crass_log)$p.value
+    print("T-Test")
+    print(tt_p)
+  
+    #Creating dataframe of results for ggplot
+    crass_pred <- data.frame(crass = daily_conc)
+    crass_pred$Source <- "Predicted"
+    crass_meas <- data.frame(crass = crass_measured$hum_frac_mic_conc)
+    crass_meas$Source <- "Measured"
+  
+    pred_meas <- rbind(crass_pred,crass_meas)
+    
+    len_log <- length(pred_meas$crass)
+    
+    sw_id <- sample(sw, len_log, replace = TRUE)
+    ttest_p <- sample(tt_p, len_log, replace = TRUE)
+    sw_attach <- cbind(sw_id, pred_meas)
+    all_data <- cbind(sw_attach,ttest_p)
+    meta_analysis <- rbind(meta_analysis,all_data)
+  
+    #Plotting and saving predicted and measured distributions
+    dist_plot <- ggplot(pred_meas, mapping = aes(crass, fill = Source)) + 
+            geom_density(alpha=0.5) + 
+            labs(title = paste(sw_stats[sw_stats$sw_id == sw,][1,'sample_location_specify']),
+                 x = "CrAssphage Concentration log10(gc/L)") + 
+            scale_x_log10() +
+            theme_bw()
+    ggsave(path = "model_outputs/crAssphage/crass_distplots", filename = paste(sw,".png",sep=""), plot=dist_plot)
+    
+}
+```
+
+```{r}
+write.csv(meta_analysis, "model_outputs/crAssphage/model_performance.csv")
+```
