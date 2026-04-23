@@ -13,7 +13,7 @@ Please take a look at my thesis for further description of this project.
 
 Ferro, B. (2024). Predicting Crassphage Concentrations in Wastewater Throughout New York State Using a Process-Based Model PRESENTATIONS (Order No. 31897746). Available from ProQuest Dissertations & Theses Global. (3214116473).
 
-URL: https://www.proquest.com/docview/3214116473?pq- origsite=gscholar&fromopenview=true&sourcetype=Dissertations%20&%20Theses
+URL: https://www.proquest.com/docview/3214116473?pq-origsite=gscholar&fromopenview=true&sourcetype=Dissertations%20&%20Theses
 
 ### Overview of the repository
 
